@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.0
+
+- While you move out of combat, herbs, ore and other objects now also sparkle when the game picks them further away: the distance up to which object nameplates are shown is raised to 60 yards. Standing still, in combat or with an NPC window open, your own game setting applies again, and it is always put back at logout.
+
+## 2.3.9
+
+- Fixed: after logging in (mostly right after starting the game) the sparkles sometimes stayed off until they were switched off and on again in the options (see BUGFIX.md).
+
 ## 2.3.8
 
 - New sparkle category **Skinning**: if your character knows Skinning, corpses you can skin sparkle once their loot is gone, in leather brown by default, grey when your skill is too low.

@@ -129,8 +129,12 @@ end
 -- The game's nameplate on the interaction target, which the sparkle hangs on.
 -- It is only switched on for objects that get a sparkle, so NPCs, mailboxes
 -- and the like still work with the interact key without a nameplate popping up.
+-- The cvar itself is compared on every call (SetCVarValue only writes on a
+-- change): account settings synced from the server after login, or Forever
+-- Loot Sparkles restoring its old values, can switch it back without this
+-- addon noticing, and the sparkle would stay away until the next option change.
 local function SetGate(open)
-	if open == gateOpen or InCombatLockdown() then
+	if InCombatLockdown() then
 		return;
 	end
 	gateOpen = open;
@@ -141,8 +145,9 @@ local Evaluate;
 
 -- SoftTargetInteract ("Enable Interact Key") and SoftTargetIconGameObject (part
 -- of "Interact Key Icons") are the player's settings too. They are switched on
--- when the sparkles start and whenever a sparkle option is switched on (force);
--- at login a player who switched them off afterwards keeps them off.
+-- when the sparkles start (and again shortly after login, see TryStart) and
+-- whenever a sparkle option is switched on (force); the sparkles can't work
+-- without them. Switched off later in the same session, they stay off.
 local function ApplyCVars(force)
 	if InCombatLockdown() then
 		pendingCVars = "apply";
@@ -279,6 +284,71 @@ local function InteractionWindowOpen()
 		end
 	end
 	return false;
+end
+
+---------------------------------------------------------------------------
+-- Nameplate distance of world objects while moving
+---------------------------------------------------------------------------
+
+-- The sparkle hangs on the nameplate of the interaction target. Objects the
+-- game picks further away than nameplateGameObjectMaxDistance get no
+-- nameplate, and so no sparkle. While the player moves out of combat, that
+-- distance is raised to at least PLATE_DISTANCE; standing still, in combat,
+-- with an NPC window open, at logout or with every sparkle option off, the
+-- player's own value is back. That value is kept in db.plateDistance until it
+-- has been put back, so a crash or disconnect can't leave the raised one.
+local PLATE_CVAR = "nameplateGameObjectMaxDistance";
+local PLATE_DISTANCE = 60; -- yards, as far as soft targeting is asked to look
+local STOP_DELAY = 1;      -- seconds standing still before the player's value is back
+local stoppedAt;
+
+local function RestorePlateDistance()
+	if db.plateDistance == nil or InCombatLockdown() then
+		return;
+	end
+	SetCVarValue(PLATE_CVAR, db.plateDistance);
+	db.plateDistance = nil;
+end
+
+local function RaisePlateDistance()
+	if InCombatLockdown() then
+		return;
+	end
+	local current = GetCVarValue(PLATE_CVAR);
+	if current == nil then
+		return; -- this client doesn't know the cvar
+	end
+	if db.plateDistance == nil then
+		if (tonumber(current) or 0) >= PLATE_DISTANCE then
+			return; -- the player's own value already reaches as far
+		end
+		db.plateDistance = current;
+	end
+	SetCVarValue(PLATE_CVAR, PLATE_DISTANCE);
+end
+
+local function PlayerMoving()
+	local speed = GetUnitSpeed and SafeCall(GetUnitSpeed, "player");
+	return type(speed) == "number" and speed > 0;
+end
+
+-- Called from the poller
+local function UpdatePlateDistance()
+	if InCombatLockdown() or InteractionWindowOpen() then
+		stoppedAt = nil;
+		RestorePlateDistance(); -- (does nothing in combat; that was done as it began)
+		return;
+	end
+	if PlayerMoving() then
+		stoppedAt = nil;
+		RaisePlateDistance();
+		return;
+	end
+	local now = GetTime();
+	stoppedAt = stoppedAt or now;
+	if now - stoppedAt >= STOP_DELAY then
+		RestorePlateDistance();
+	end
 end
 
 local function PlayerPosition()
@@ -1088,6 +1158,7 @@ local function Refresh(force)
 	else
 		Release();
 		RestoreCVars();
+		RestorePlateDistance();
 	end
 end
 
@@ -1101,6 +1172,7 @@ poller:SetScript("OnUpdate", function(_, elapsed)
 		if paused == "unit" and ReadyToResume() and not InteractionWindowOpen() then
 			Resume();
 		end
+		UpdatePlateDistance();
 		Evaluate();
 	end
 end);
@@ -1116,19 +1188,49 @@ local handlers = {};
 local START_DELAY = 6;
 local startAt;
 
+-- After the very first login of a game start, account settings synced from
+-- the server (and Forever Loot Sparkles' second restore) can still put old
+-- values back for a while: the interact key, its object icons or the range.
+-- Each of these checks puts the sparkle cvars back, unless soft targeting is
+-- paused or the player is in combat (it runs again when combat ends).
+local RECHECKS = { 5, 15, 30, 60 }; -- seconds after the start
+local recheckUntil = 0;
+
+local function Recheck()
+	if not ready or not IsActive() then
+		return;
+	end
+	if paused or InCombatLockdown() or InteractionWindowOpen() then
+		return;
+	end
+	ApplyCVars(true);
+end
+
+local function InLoginWindow()
+	return GetTime() <= recheckUntil;
+end
+
 local function TryStart()
 	if ForeverLootSparklesDB and ForeverLootSparklesDB.savedCVars and GetTime() < startAt + 30 then
 		C_Timer.After(0.5, TryStart); -- its restore hasn't run yet (combat): wait for it
 		return;
 	end
 	ready = true;
+	RestorePlateDistance(); -- a raised value left over from the last session (crash, disconnect)
 	-- a pause left over from the last session (logout while paused)
 	ApplyAutoMode(); -- before Resume, which forgets db.pausedInteract
 	if db.pausedInteract ~= nil and not InCombatLockdown() then
 		Resume();
 	end
 	if IsActive() then
-		ApplyCVars();
+		-- forced: a value left at 0 from the last session (a pause the game
+		-- saved but this addon couldn't undo, a server sync) would otherwise
+		-- keep the sparkles off until a sparkle option is switched off and on
+		ApplyCVars(true);
+	end
+	recheckUntil = GetTime() + RECHECKS[#RECHECKS] + 1;
+	for _, delay in ipairs(RECHECKS) do
+		C_Timer.After(delay, Recheck);
 	end
 	UpdatePoller();
 end
@@ -1142,6 +1244,9 @@ end
 function handlers.VARIABLES_LOADED()
 	if ready and IsActive() then
 		ApplyCVars();
+		if InLoginWindow() then
+			Recheck();
+		end
 	end
 end
 
@@ -1154,6 +1259,7 @@ end
 -- lootable corpse would keep a 0% health nameplate until the fight ends; the
 -- price is that nodes don't sparkle during combat.
 function handlers.PLAYER_REGEN_DISABLED()
+	RestorePlateDistance(); -- the player's own value in combat
 	if ready and IsActive() then
 		SetGate(false);
 		Release();
@@ -1161,6 +1267,11 @@ function handlers.PLAYER_REGEN_DISABLED()
 			Pause("combat");
 		end
 	end
+end
+
+-- The player's own value goes back into the saved game settings
+function handlers.PLAYER_LOGOUT()
+	RestorePlateDistance();
 end
 
 function handlers.PLAYER_REGEN_ENABLED()
@@ -1172,6 +1283,9 @@ function handlers.PLAYER_REGEN_ENABLED()
 	pendingCVars, pendingForce = false, false;
 	if paused == "combat" then
 		Resume();
+	end
+	if InLoginWindow() then
+		Recheck(); -- a check skipped during the fight
 	end
 	Evaluate();
 end

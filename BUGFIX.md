@@ -2,6 +2,15 @@
 
 Details zu behobenen Fehlern. `CHANGELOG.md` nennt nur eine Zeile pro Änderung.
 
+## 2.3.9
+
+### Funkeln nach dem ersten Login manchmal aus
+- **Datei:** `ForeverLootSparkles_Coloring/Sparkles.lua`
+- **Ursache:** Beim Start setzte das Addon die Interaktionstaste (`SoftTargetInteract`) und die Objekt-Symbole (`SoftTargetIconGameObject`) nur beim allerersten Mal oder beim Einschalten einer Option zwingend an. Stand einer der Werte beim Login auf 0 (eine Pause von „Sicheres Selbstzaubern“, die das Spiel gespeichert hat, oder Kontoeinstellungen, die der Server nach dem Login nachlädt), blieb er aus. Zusätzlich merkte sich `SetGate` nur intern, ob `SoftTargetNameplateInteract` an ist, und schrieb den Wert nicht neu, wenn ihn danach jemand anderes zurückgesetzt hat.
+- **Folge:** Ohne diese Werte bekommt das Interaktionsziel keine Namensplakette, an der das Funkeln hängt. Erst Aus- und Einschalten in den Optionen setzte alles wieder (`ApplyCVars(true)`).
+- **Fix:** Beim Start werden die Werte zwingend gesetzt und 5, 15, 30 und 60 Sekunden danach noch einmal geprüft (nicht während einer Pause, im Kampf oder bei offenem NPC-Fenster; im Kampf ausgelassene Prüfungen folgen nach dem Kampf). `SetGate` vergleicht mit dem echten CVar-Wert statt mit dem gemerkten. Wer die Interaktionstaste später in derselben Sitzung ausschaltet, behält sie aus.
+- **Status:** Lua-Syntax geprüft, im Spiel ungetestet.
+
 ## 2.2.5
 
 ### Interaktionstaste am Auktionshaus aus, Interaktionssymbol flackert, Auctionator-Fehler
