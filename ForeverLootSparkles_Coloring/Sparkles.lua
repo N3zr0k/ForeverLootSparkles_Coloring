@@ -1188,13 +1188,37 @@ local handlers = {};
 local START_DELAY = 6;
 local startAt;
 
--- After the very first login of a game start, account settings synced from
--- the server (and Forever Loot Sparkles' second restore) can still put old
--- values back for a while: the interact key, its object icons or the range.
--- Each of these checks puts the sparkle cvars back, unless soft targeting is
--- paused or the player is in combat (it runs again when combat ends).
+-- The interact key (SoftTargetInteract) and its object icons
+-- (SoftTargetIconGameObject) can be put back to 0 by something other than
+-- the player: account settings synced from the server after login or a
+-- loading screen, Forever Loot Sparkles' own restore, another addon. Without
+-- them the sparkles stay off. A check puts them back on, unless the player
+-- switched them off in the game's options in this session: that choice is
+-- kept until a sparkle option is switched on again. It runs a few times after
+-- login, after every fight and after every loading screen, never while soft
+-- targeting is paused, in combat or with an NPC window open.
 local RECHECKS = { 5, 15, 30, 60 }; -- seconds after the start
-local recheckUntil = 0;
+local LOADING_RECHECK = 3;          -- seconds after a loading screen, for settings arriving late
+local WATCHED_CVARS = {
+	softtargetinteract = "SoftTargetInteract",
+	softtargeticongameobject = "SoftTargetIconGameObject",
+};
+local playerOff = {}; -- cvar name -> true: switched off by the player this session
+
+-- Is one of the game's option windows open? Changes made there are the player's.
+local OPTION_FRAMES = { "SettingsPanel", "InterfaceOptionsFrame", "VideoOptionsFrame" };
+local function GameOptionsOpen()
+	for _, name in ipairs(OPTION_FRAMES) do
+		local frame = _G[name];
+		if type(frame) == "table" and frame.IsShown then
+			local ok, shown = pcall(frame.IsShown, frame);
+			if ok and shown == true then
+				return true;
+			end
+		end
+	end
+	return false;
+end
 
 local function Recheck()
 	if not ready or not IsActive() then
@@ -1203,11 +1227,18 @@ local function Recheck()
 	if paused or InCombatLockdown() or InteractionWindowOpen() then
 		return;
 	end
-	ApplyCVars(true);
+	local force = false;
+	for _, name in pairs(WATCHED_CVARS) do
+		if GetCVarValue(name) == "0" and not playerOff[name] then
+			force = true;
+		end
+	end
+	-- not forced: range, arc and nameplate are checked all the same
+	ApplyCVars(force);
 end
 
-local function InLoginWindow()
-	return GetTime() <= recheckUntil;
+local function RecheckSoon()
+	C_Timer.After(LOADING_RECHECK, Recheck);
 end
 
 local function TryStart()
@@ -1228,7 +1259,6 @@ local function TryStart()
 		-- keep the sparkles off until a sparkle option is switched off and on
 		ApplyCVars(true);
 	end
-	recheckUntil = GetTime() + RECHECKS[#RECHECKS] + 1;
 	for _, delay in ipairs(RECHECKS) do
 		C_Timer.After(delay, Recheck);
 	end
@@ -1242,17 +1272,34 @@ end
 
 -- Account-synced settings can arrive after PLAYER_LOGIN and overwrite ours
 function handlers.VARIABLES_LOADED()
-	if ready and IsActive() then
-		ApplyCVars();
-		if InLoginWindow() then
-			Recheck();
-		end
-	end
+	Recheck();
 end
 
 function handlers.PLAYER_ENTERING_WORLD()
 	wipe(interactionTypes); -- a loading screen closes every NPC window
-	handlers.VARIABLES_LOADED();
+	Recheck();
+	RecheckSoon();
+end
+
+-- Remembers whether the player switched the interact key or its object icons
+-- off in the game's options. The addon's own writes (a pause, putting the
+-- player's values back) don't count.
+function handlers.CVAR_UPDATE(name, value)
+	if type(name) ~= "string" or IsSecret(name) then
+		return;
+	end
+	local cvar = WATCHED_CVARS[name:lower()];
+	if not cvar then
+		return;
+	end
+	if value == nil or IsSecret(value) then
+		value = GetCVarValue(cvar);
+	end
+	if tostring(value) ~= "0" then
+		playerOff[cvar] = nil;
+	elseif not paused and GameOptionsOpen() then
+		playerOff[cvar] = true;
+	end
 end
 
 -- Cvars can't change in combat: close the nameplate just before. Left open, every
@@ -1284,9 +1331,7 @@ function handlers.PLAYER_REGEN_ENABLED()
 	if paused == "combat" then
 		Resume();
 	end
-	if InLoginWindow() then
-		Recheck(); -- a check skipped during the fight
-	end
+	Recheck(); -- also catches a value reset during the fight
 	Evaluate();
 end
 
@@ -1386,6 +1431,8 @@ function ns.DebugTarget()
 		"npcWindow=", InteractionWindowOpen(), "service=", IsServiceNPC(SOFT));
 	out("cvars: Interact=", GetCVarValue("SoftTargetInteract"), "IconGameObject=", GetCVarValue("SoftTargetIconGameObject"),
 		"NameplateInteract=", GetCVarValue("SoftTargetNameplateInteract"), "Range=", GetCVarValue("SoftTargetInteractRange"));
+	out("switched off by player: Interact=", playerOff.SoftTargetInteract == true,
+		"IconGameObject=", playerOff.SoftTargetIconGameObject == true);
 	local unit, plate, unknown = ResolveTarget();
 	out("unit=", unit, "plate=", plate ~= nil, "unknown=", unknown);
 	local u = unit or SOFT;
@@ -1451,6 +1498,9 @@ end
 function ns.SparkleOptionChanged(value)
 	if not ready then
 		return;
+	end
+	if value == true then
+		wipe(playerOff); -- switching a sparkle on switches the interact key on again
 	end
 	Refresh(value == true);
 	UpdatePoller();

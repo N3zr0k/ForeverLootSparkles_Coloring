@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.1
+
+- Fixed: the sparkles could stay off after a fight or a loading screen when the game put the interact key or its object icons back to off (see BUGFIX.md). If you switch these off yourself in the game options, they stay off.
+
 ## 2.4.0
 
 - While you move out of combat, herbs, ore and other objects now also sparkle when the game picks them further away: the distance up to which object nameplates are shown is raised to 60 yards. Standing still, in combat or with an NPC window open, your own game setting applies again, and it is always put back at logout.
