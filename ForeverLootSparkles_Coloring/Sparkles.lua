@@ -278,7 +278,7 @@ local function InteractionWindowOpen()
 		local frame = _G[name];
 		if type(frame) == "table" and frame.IsShown then
 			local ok, shown = pcall(frame.IsShown, frame);
-			if ok and shown == true then
+			if ok and not IsSecret(shown) and shown == true then
 				return true;
 			end
 		end
@@ -931,7 +931,7 @@ local function ShowIconThrough(holder)
 		return;
 	end
 	local ok, ignores = pcall(holder.IsIgnoringParentAlpha, holder);
-	shownIcon = { frame = holder, ignored = ok and ignores == true };
+	shownIcon = { frame = holder, ignored = ok and not IsSecret(ignores) and ignores == true };
 	pcall(holder.SetIgnoreParentAlpha, holder, true);
 end
 
@@ -947,7 +947,7 @@ local function VeilContent(plate)
 	if type(unitFrame) == "table" and unitFrame.GetChildren then
 		for _, child in ipairs(Children(unitFrame)) do
 			local ok, ignores = pcall(function() return child:IsIgnoringParentAlpha(); end);
-			if ok and ignores == true and child ~= holder then
+			if ok and (IsSecret(ignores) or ignores == true) and child ~= holder then -- secret: veil anyway, hiding a frame that doesn't ignore alpha is harmless
 				VeilFrame(child);
 			end
 		end
@@ -1212,7 +1212,7 @@ local function GameOptionsOpen()
 		local frame = _G[name];
 		if type(frame) == "table" and frame.IsShown then
 			local ok, shown = pcall(frame.IsShown, frame);
-			if ok and shown == true then
+			if ok and not IsSecret(shown) and shown == true then
 				return true;
 			end
 		end
