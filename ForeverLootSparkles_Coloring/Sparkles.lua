@@ -12,8 +12,9 @@
 --  * soft targeting is paused in combat and, depending on the mode, while it
 --    has picked a player or other living unit, so spells cast without a
 --    target don't land on that unit (Forever Loot Sparkles issue #10, option
---    "safeSelfCastMode"); NPCs that offer a service are left alone, and no
---    cvar is written while an NPC or mailbox window is open;
+--    "safeSelfCastMode"); in cities and inns always on units; NPCs that offer
+--    a service can be left alone, and no cvar is written while an NPC or
+--    mailbox window is open;
 --  * the nameplate the sparkle hangs on can be made invisible, so corpses
 --    don't show an empty health bar (#12, option "hidePlate");
 --  * cvars are only touched once Forever Loot Sparkles 2.x has finished
@@ -43,6 +44,8 @@ local DEFAULTS = {
 	sparkleFootlocker = true,
 	sparkleSkinning = true,
 	onlyOwnProfessions = true, -- herbs, ore and skinning only for characters with that profession
+	safeCastNPCFilter = "services", -- NPCs safe self-cast leaves alone: all, services, traders or none
+	safeCastCityStrict = false,     -- in cities and inns no NPC is left alone
 };
 
 -- Footlockers rogues can pick open, by game object ID (from the GUID). The
@@ -209,9 +212,16 @@ end
 -- Modes (db.safeSelfCastMode):
 --   "off"    never paused;
 --   "combat" paused in combat only;
---   "units"  also while it has picked a player or other living unit, except
---            NPCs that offer a service (vendor, auctioneer, banker ...), so the
---            interact key keeps working on them.
+--   "units"  also while it has picked a player or other living unit.
+-- In a rest area (city, inn) "combat" works like "units": guards and other
+-- NPCs stand everywhere there. Which NPCs are left alone, so the interact key
+-- keeps working on them, is db.safeCastNPCFilter:
+--   "all"      every friendly NPC (only players and others are paused on);
+--   "services" NPCs that offer a service (vendor, trainer, flight master,
+--              innkeeper, NPCs with a title such as <Banker>);
+--   "traders"  only vendors, repair, mail, bank and auction house;
+--   "none"     no NPC.
+-- In rest areas db.safeCastCityStrict makes it "none".
 -- While db.safeSelfCastAuto is set (the player hasn't picked a mode yet) the
 -- mode follows the player's own interact key setting: "combat" if they had it
 -- switched on before this addon touched it, "units" otherwise.
@@ -226,6 +236,27 @@ local pausedGUID, resumedAt, backoff = nil, nil, 0;
 local function SafeCastMode()
 	local mode = db and db.safeSelfCastMode;
 	return SAFE_CAST_MODES[mode] and mode or "units";
+end
+
+-- City or inn (the game's rest areas)
+local function InRestArea()
+	return IsResting ~= nil and SafeCall(IsResting) == true;
+end
+
+-- Is soft targeting paused when it picks a living unit outside combat?
+local function PausesOnUnits()
+	local mode = SafeCastMode();
+	return mode == "units" or (mode == "combat" and InRestArea());
+end
+
+local NPC_FILTERS = { all = true, services = true, traders = true, none = true };
+
+local function NPCFilter()
+	if db.safeCastCityStrict == true and InRestArea() then
+		return "none";
+	end
+	local filter = db.safeCastNPCFilter;
+	return NPC_FILTERS[filter] and filter or "services";
 end
 
 -- true: the player had the interact key on before this addon switched it on;
@@ -269,10 +300,16 @@ local INTERACTION_FRAMES = {
 	"GuildRegistrarFrame", "PetStableFrame", "TabardFrame",
 };
 local interactionTypes = {}; -- PLAYER_INTERACTION_MANAGER_FRAME_SHOW type -> true
+-- The poller asks several times per tick: the frames are looked at once per
+-- tick, and that answer only counts within the same tick and frame
+local tickWindowOpen, tickWindowAt;
 
 local function InteractionWindowOpen()
 	if next(interactionTypes) then
 		return true;
+	end
+	if tickWindowOpen ~= nil and tickWindowAt == GetTime() then
+		return tickWindowOpen;
 	end
 	for _, name in ipairs(INTERACTION_FRAMES) do
 		local frame = _G[name];
@@ -431,54 +468,127 @@ local function IsLivingUnit(unit)
 end
 
 -- Cursor icons of NPCs that offer a service. Read as fileIDs where the client
--- knows the paths, otherwise as keywords in the path or atlas name.
+-- knows the paths, otherwise as keywords in the path or atlas name. Only real
+-- services: the plain talk, directions (guards), quest and hand cursors are
+-- on nearly every NPC in a city. A talk cursor counts only for NPCs with a
+-- title such as <Banker> or <Auctioneer> (see HasNPCTitle).
+-- name -> "trader" (buy, sell, repair, mail, bank, auction) or "service"
 local SERVICE_CURSORS = {
-	"Speak", "Buy", "Repair", "Taxi", "Trainer", "Innkeeper", "Mail", "Directions",
-	"Quest", "QuestRepeatable", "QuestTurnIn", "Interact", "Transmogrify", "Reforge",
+	Buy = "trader", Repair = "trader", Mail = "trader",
+	Taxi = "service", Trainer = "service", Innkeeper = "service", Transmogrify = "service", Reforge = "service",
 };
 local SERVICE_KEYWORDS = {
-	"speak", "buy", "repair", "taxi", "trainer", "innkeeper", "mail", "directions",
-	"quest", "interact", "transmog", "reforge", "bank", "auction",
+	buy = "trader", repair = "trader", mail = "trader", bank = "trader", auction = "trader",
+	taxi = "service", trainer = "service", innkeeper = "service", transmog = "service", reforge = "service",
 };
+local speakCursorIDs = {};
 local serviceCursorIDs = {};
 if GetFileIDFromPath then
-	for _, name in ipairs(SERVICE_CURSORS) do
+	for name, kind in pairs(SERVICE_CURSORS) do
 		for _, prefix in ipairs({ "", "Unable" }) do
 			local path = "Interface\\Cursor\\" .. prefix .. name;
 			local id = SafeCall(GetFileIDFromPath, path) or SafeCall(GetFileIDFromPath, path .. ".blp");
 			if id then
-				serviceCursorIDs[id] = true;
+				serviceCursorIDs[id] = kind;
 			end
 		end
 	end
 end
 
-local function IsServiceCursorName(name)
-	if type(name) ~= "string" then
-		return false;
+if GetFileIDFromPath then
+	local id = SafeCall(GetFileIDFromPath, "Interface\\Cursor\\Speak")
+		or SafeCall(GetFileIDFromPath, "Interface\\Cursor\\Speak.blp");
+	if id then
+		speakCursorIDs[id] = true;
 	end
-	name = name:lower();
-	for _, keyword in ipairs(SERVICE_KEYWORDS) do
-		if name:find(keyword, 1, true) then
+end
+
+local function IsSpeakCursor(texture, atlas)
+	if type(texture) == "number" then
+		return speakCursorIDs[texture] == true;
+	end
+	for _, name in ipairs({ texture, atlas }) do
+		if type(name) == "string" and name:lower():find("speak", 1, true) then
 			return true;
 		end
 	end
 	return false;
 end
 
--- An NPC you talk to rather than cast on: vendor, auctioneer, banker, flight
--- master, trainer, innkeeper, quest giver, guard giving directions ... Players,
--- pets, enemies and NPCs whose cursor can't be read are not.
-local function IsServiceNPC(unit)
+-- Does the NPC have a title line in angle brackets ("<Banker>")? Guards and
+-- townsfolk have none. Remembered per NPC (GUID).
+local titleCache = { guid = nil, value = false };
+
+local function ReadTitleLine(unit)
+	if C_TooltipInfo and C_TooltipInfo.GetUnit then
+		local data = SafeCall(C_TooltipInfo.GetUnit, unit);
+		if type(data) == "table" and type(data.lines) == "table" then
+			local line = data.lines[2];
+			local text = line and line.leftText;
+			return type(text) == "string" and not IsSecret(text) and text:find("^%s*<.+>%s*$") ~= nil;
+		end
+	end
+	return nil; -- read from our own tooltip below
+end
+
+local HasNPCTitle; -- needs the scan tooltip, defined with SkinnableLine
+
+-- "trader", "service" or nil for a cursor path or atlas name
+local function ServiceKindOfName(name)
+	if type(name) ~= "string" then
+		return nil;
+	end
+	name = name:lower();
+	local found;
+	for keyword, kind in pairs(SERVICE_KEYWORDS) do
+		if name:find(keyword, 1, true) then
+			if kind == "trader" then
+				return kind;
+			end
+			found = kind;
+		end
+	end
+	return found;
+end
+
+-- What kind of NPC soft targeting has picked: nil for players, pets, enemies
+-- (never left alone), "trader" (vendor, repair, mail, bank, auction house),
+-- "service" (flight master, trainer, innkeeper, NPC with a title such as
+-- <Banker>) or "npc" (guards, townsfolk, quest givers ...). NPCs whose cursor
+-- can't be read count as "npc".
+local function NPCKind(unit)
 	if SafeCall(UnitIsPlayer, unit) ~= false or SafeCall(UnitPlayerControlled, unit) == true
 		or SafeCall(UnitCanAttack, "player", unit) == true then
-		return false;
+		return nil;
 	end
 	local texture, atlas = ns.CursorTexture(unit);
-	if type(texture) == "number" and serviceCursorIDs[texture] then
-		return true;
+	local kind = type(texture) == "number" and serviceCursorIDs[texture]
+		or ServiceKindOfName(texture) or ServiceKindOfName(atlas);
+	if kind then
+		return kind;
 	end
-	return IsServiceCursorName(texture) or IsServiceCursorName(atlas);
+	if IsSpeakCursor(texture, atlas) and HasNPCTitle(unit) then
+		return "service";
+	end
+	return "npc";
+end
+
+-- Does safe self-cast leave this unit alone (NPC filter)?
+local function SparedNPC(unit)
+	local filter = NPCFilter();
+	if filter == "none" then
+		return false;
+	end
+	local kind = NPCKind(unit);
+	if not kind then
+		return false;
+	end
+	if filter == "all" then
+		return true;
+	elseif filter == "traders" then
+		return kind == "trader";
+	end
+	return kind == "trader" or kind == "service";
 end
 
 ---------------------------------------------------------------------------
@@ -491,16 +601,44 @@ end
 -- after the loot window closes, which made them sparkle once more. Their
 -- GUIDs count as empty while the window is open and for LOOTED_HOLD seconds
 -- after; loot left behind in them sparkles again after that.
+-- A window whose LOOT_CLOSED never came counts as closed once the next loot
+-- window opens, after a loading screen, or after LOOT_OPEN_MAX seconds, so
+-- neither list keeps growing and no corpse stays without its sparkle.
 local LOOTED_HOLD = 3;
-local OPEN = math.huge;
-local looted = {}; -- GUID -> time its loot window closed, OPEN while it is open
+local LOOT_OPEN_MAX = 300;
+local lootOpen = {}; -- GUID -> time its loot window opened, while it is open
+local looted = {};   -- GUID -> time its loot window closed
+
+-- Moves the corpses of the open loot window to "closed now" and drops
+-- those whose hold is over
+local function CloseLootWindow()
+	local now = GetTime();
+	for guid in pairs(lootOpen) do
+		looted[guid] = now;
+		lootOpen[guid] = nil;
+	end
+	for guid, closedAt in pairs(looted) do
+		if now - closedAt >= LOOTED_HOLD then
+			looted[guid] = nil;
+		end
+	end
+end
 
 local function RecentlyLooted(guid)
+	local now = GetTime();
+	local openedAt = lootOpen[guid];
+	if openedAt then
+		if now - openedAt < LOOT_OPEN_MAX then
+			return true;
+		end
+		lootOpen[guid] = nil;
+		return false;
+	end
 	local closedAt = looted[guid];
 	if not closedAt then
 		return false;
 	end
-	if closedAt ~= OPEN and GetTime() - closedAt >= LOOTED_HOLD then
+	if now - closedAt >= LOOTED_HOLD then
 		looted[guid] = nil;
 		return false;
 	end
@@ -625,6 +763,34 @@ local function SkinnableLine(unit)
 	end
 	scanTooltip:Hide();
 	return found, tooLow;
+end
+
+function HasNPCTitle(unit)
+	local guid = SafeCall(UnitGUID, unit);
+	if guid and not IsSecret(guid) and guid == titleCache.guid then
+		return titleCache.value;
+	end
+	local value = ReadTitleLine(unit);
+	if value == nil then
+		value = false;
+		if not scanTooltip then
+			local ok, tooltip = pcall(CreateFrame, "GameTooltip", SCAN_NAME, nil, "GameTooltipTemplate");
+			scanTooltip = ok and tooltip or nil;
+		end
+		if scanTooltip then
+			scanTooltip:SetOwner(WorldFrame or UIParent, "ANCHOR_NONE");
+			if pcall(scanTooltip.SetUnit, scanTooltip, unit) then
+				local left = _G[SCAN_NAME .. "TextLeft2"];
+				local text = left and SafeCall(left.GetText, left);
+				value = type(text) == "string" and not IsSecret(text) and text:find("^%s*<.+>%s*$") ~= nil;
+			end
+			scanTooltip:Hide();
+		end
+	end
+	if guid and not IsSecret(guid) then
+		titleCache.guid, titleCache.value = guid, value;
+	end
+	return value;
 end
 
 -- The cursor over a corpse: "skin" when it can be skinned, "unable" in the
@@ -807,14 +973,15 @@ local function Animate(self, elapsed)
 		texture:SetPoint("CENTER", self, "CENTER", glint.x, glint.y + 10 * max(glint.age, 0));
 		local size = max(GLINT_SIZE * glint.scale * (0.35 + 0.65 * shine), 0.01);
 		texture:SetSize(size, size);
-		texture:SetRotation(glint.angle + glint.turn * max(glint.age, 0));
+		local rotation = glint.angle + glint.turn * max(glint.age, 0);
+		texture:SetRotation(rotation);
 		texture:SetVertexColor(r, g, b, min(alpha * shine, 1));
 		local tint = glint.tint;
 		if tint then
 			if tinted then
-				tint:SetPoint("CENTER", texture, "CENTER", 0, 0);
+				-- anchored to its glint once, in CreateSparkle
 				tint:SetSize(size * TINT_SCALE, size * TINT_SCALE);
-				tint:SetRotation(glint.angle + glint.turn * max(glint.age, 0));
+				tint:SetRotation(rotation);
 				tint:SetVertexColor(r, g, b, min(alpha * shine * tintAlpha, 1));
 			else
 				tint:SetVertexColor(r, g, b, 0);
@@ -847,6 +1014,7 @@ local function CreateSparkle()
 		end
 		tint:SetBlendMode("BLEND");
 		tint:SetVertexColor(1, 1, 1, 0);
+		tint:SetPoint("CENTER", texture, "CENTER", 0, 0); -- follows its glint from here on
 		if tint.SetSnapToPixelGrid then
 			tint:SetSnapToPixelGrid(false);
 			tint:SetTexelSnappingBias(0);
@@ -872,6 +1040,8 @@ end
 -- the one its owner set since, and gets it back when the sparkle moves on.
 local veiled = {};     -- frame -> alpha to restore
 local veiledPlate;     -- the nameplate the veiled frames belong to
+local veiledAt = 0;    -- when its frames were last looked through
+local VEIL_RECHECK = 1; -- seconds between looks for frames other addons add later
 local reveiling = false;
 local veilHooked = {};
 local function KeepVeiled(frame, alpha)
@@ -906,9 +1076,27 @@ local function VeilFrame(frame)
 	reveiling = false;
 end
 
-local function Children(frame)
-	local ok, children = pcall(function() return { frame:GetChildren() }; end);
-	return ok and children or {};
+-- Frames are walked as returned by GetChildren, without building a table
+-- (VeilContent runs again while the sparkle stays)
+local function VeilEach(holder, onlyIgnoring, child, ...)
+	if child == nil then
+		return;
+	end
+	if child ~= holder then
+		if not onlyIgnoring then
+			VeilFrame(child);
+		elseif type(child) == "table" and child.IsIgnoringParentAlpha then
+			local ok, ignores = pcall(child.IsIgnoringParentAlpha, child);
+			if ok and ignores == true then
+				VeilFrame(child);
+			end
+		end
+	end
+	return VeilEach(holder, onlyIgnoring, ...);
+end
+
+local function VeilChildren(frame, holder, onlyIgnoring)
+	VeilEach(holder, onlyIgnoring, frame:GetChildren());
 end
 
 -- The UnitFrame and every other frame on the nameplate; inside the UnitFrame
@@ -918,7 +1106,8 @@ end
 -- The game's interaction icon (SoftTargetFrame) is left out: it
 -- shows through the hidden nameplate, and whether it is visible is up to the
 -- "Hide interaction icons" options (IconHider.lua), as without the sparkle.
-local shownIcon; -- { frame = SoftTargetFrame, ignored = its earlier IgnoreParentAlpha }
+local shownIcon;        -- the SoftTargetFrame shown through the veil
+local shownIconIgnored; -- its earlier IgnoreParentAlpha
 
 local function IconHolder(plate)
 	local unitFrame = plate.UnitFrame;
@@ -931,7 +1120,7 @@ local function ShowIconThrough(holder)
 		return;
 	end
 	local ok, ignores = pcall(holder.IsIgnoringParentAlpha, holder);
-	shownIcon = { frame = holder, ignored = ok and ignores == true };
+	shownIcon, shownIconIgnored = holder, ok and ignores == true;
 	pcall(holder.SetIgnoreParentAlpha, holder, true);
 end
 
@@ -939,18 +1128,11 @@ local function VeilContent(plate)
 	local unitFrame = plate.UnitFrame;
 	local holder = IconHolder(plate);
 	VeilFrame(unitFrame);
-	for _, child in ipairs(Children(plate)) do
-		if child ~= holder then
-			VeilFrame(child);
-		end
+	if plate.GetChildren then
+		pcall(VeilChildren, plate, holder, false);
 	end
 	if type(unitFrame) == "table" and unitFrame.GetChildren then
-		for _, child in ipairs(Children(unitFrame)) do
-			local ok, ignores = pcall(function() return child:IsIgnoringParentAlpha(); end);
-			if ok and ignores == true and child ~= holder then
-				VeilFrame(child);
-			end
-		end
+		pcall(VeilChildren, unitFrame, holder, true);
 	end
 	if holder then
 		ShowIconThrough(holder);
@@ -969,8 +1151,8 @@ local function Unveil()
 	reveiling = false;
 	wipe(veiled);
 	if shownIcon then
-		pcall(shownIcon.frame.SetIgnoreParentAlpha, shownIcon.frame, shownIcon.ignored);
-		shownIcon = nil;
+		pcall(shownIcon.SetIgnoreParentAlpha, shownIcon, shownIconIgnored);
+		shownIcon, shownIconIgnored = nil, nil;
 	end
 end
 
@@ -984,7 +1166,7 @@ local function Veil(plate)
 	if not (db.hidePlate and type(plate) == "table") then
 		return;
 	end
-	veiledPlate = plate;
+	veiledPlate, veiledAt = plate, GetTime();
 	VeilContent(plate);
 end
 
@@ -1083,6 +1265,10 @@ function Evaluate()
 	if not ready then
 		return;
 	end
+	if InCombatLockdown() then
+		Release(); -- nothing sparkles in combat (see PLAYER_REGEN_DISABLED)
+		return;
+	end
 	if InteractionWindowOpen() then
 		return; -- nothing is written while an NPC window is open; checked again once it closes
 	end
@@ -1099,26 +1285,28 @@ function Evaluate()
 
 	-- world objects sparkle, and of the units only corpses with loot left or,
 	-- for skinners, corpses that can be skinned
+	-- (each client call once per check)
 	local category, blocked;
+	local isObject = SafeCall(UnitIsGameObject, unit) == true;
+	local corpseLoot = not isObject and db.sparkleCorpseLoot and IsCorpseWithLoot(unit);
 	local skinnable, skinTooLow = false, false;
-	if db.sparkleSkinning and SafeCall(UnitIsGameObject, unit) ~= true
-		and not (db.sparkleCorpseLoot and IsCorpseWithLoot(unit)) then
+	if not isObject and not corpseLoot and db.sparkleSkinning then
 		skinnable, skinTooLow = SkinnableCorpse(unit);
 	end
-	if SafeCall(UnitIsGameObject, unit) == true then
+	if isObject then
 		local name = SafeCall(UnitName, unit);
 		category, blocked = Classify(unit, name);
 		if IsFootlocker(unit, name) then
 			category = "footlocker"; -- "blocked" from the lockpicking cursor: grey when the skill is too low
 		end
-	elseif db.sparkleCorpseLoot and IsCorpseWithLoot(unit) then
+	elseif corpseLoot then
 		category, blocked = "corpseLoot", false;
 	elseif skinnable then
 		category, blocked = "skinning", skinTooLow; -- grey when the skill is too low
 	else
 		SetGate(false);
 		Release();
-		if SafeCastMode() == "units" and IsLivingUnit(unit) and not IsServiceNPC(unit) then
+		if PausesOnUnits() and IsLivingUnit(unit) and not SparedNPC(unit) then
 			Pause("unit", SafeCall(UnitGUID, unit));
 		end
 		return;
@@ -1141,7 +1329,8 @@ function Evaluate()
 	else
 		sparkle.category = category;
 		ProposeState(state);
-		if veiledPlate == plate and veil then
+		if veiledPlate == plate and veil and GetTime() - veiledAt >= VEIL_RECHECK then
+			veiledAt = GetTime();
 			VeilContent(plate); -- frames other addons added since
 		end
 		UpdateCorpseName(plate, unit, category);
@@ -1169,11 +1358,22 @@ poller:SetScript("OnUpdate", function(_, elapsed)
 	sinceCheck = sinceCheck + elapsed;
 	if sinceCheck >= POLL_INTERVAL then
 		sinceCheck = 0;
-		if paused == "unit" and ReadyToResume() and not InteractionWindowOpen() then
+		-- In combat cvars can't change and nothing sparkles: nothing to do. This
+		-- also covers the start of a fight whose event was missed.
+		if InCombatLockdown() then
+			if sparkle.anchor then
+				Release();
+			end
+			return;
+		end
+		tickWindowOpen = nil;
+		tickWindowOpen, tickWindowAt = InteractionWindowOpen(), GetTime();
+		if paused == "unit" and ReadyToResume() and not tickWindowOpen then
 			Resume();
 		end
 		UpdatePlateDistance();
 		Evaluate();
+		tickWindowOpen = nil;
 	end
 end);
 
@@ -1277,6 +1477,7 @@ end
 
 function handlers.PLAYER_ENTERING_WORLD()
 	wipe(interactionTypes); -- a loading screen closes every NPC window
+	CloseLootWindow();      -- and the loot window
 	Recheck();
 	RecheckSoon();
 end
@@ -1337,34 +1538,31 @@ end
 
 -- The corpses a loot window shows: each slot's source, and the interaction
 -- target and target as a fallback for clients without GetLootSourceInfo
-function handlers.LOOT_OPENED()
-	local function Mark(guid)
-		if type(guid) == "string" and not IsSecret(guid) then
-			looted[guid] = OPEN;
-		end
+local function MarkLootOpen(guid, now)
+	if type(guid) == "string" and not IsSecret(guid) then
+		lootOpen[guid] = now;
+		looted[guid] = nil;
 	end
+end
+
+function handlers.LOOT_OPENED()
+	CloseLootWindow(); -- the last window, in case its LOOT_CLOSED was missed
+	local now = GetTime();
 	local count = SafeCall(GetNumLootItems) or 0;
 	if GetLootSourceInfo and type(count) == "number" then
 		for slot = 1, count do
-			Mark(SafeCall(GetLootSourceInfo, slot));
+			MarkLootOpen(SafeCall(GetLootSourceInfo, slot), now);
 		end
 	end
-	Mark(SafeCall(UnitGUID, SOFT));
-	Mark(SafeCall(UnitGUID, "target"));
+	MarkLootOpen(SafeCall(UnitGUID, SOFT), now);
+	MarkLootOpen(SafeCall(UnitGUID, "target"), now);
 	if sparkle.category == "corpseLoot" then
 		Release();
 	end
 end
 
 function handlers.LOOT_CLOSED()
-	local now = GetTime();
-	for guid, closedAt in pairs(looted) do
-		if closedAt == OPEN then
-			looted[guid] = now;
-		elseif now - closedAt >= LOOTED_HOLD then
-			looted[guid] = nil;
-		end
-	end
+	CloseLootWindow();
 	Evaluate();
 end
 
@@ -1376,8 +1574,9 @@ end
 function handlers.NAME_PLATE_UNIT_REMOVED(unit)
 	activeUnits[unit] = nil;
 	local plate = GetNamePlate(unit);
-	if plate and plate == sparkle.anchor then
-		Release();
+	local anchor = sparkle.anchor;
+	if anchor and (plate == anchor or (not plate and anchor.namePlateUnitToken == unit)) then
+		Release(); -- (the game may have let go of the plate already)
 	end
 end
 
@@ -1428,7 +1627,8 @@ function ns.DebugTarget()
 	print("|cffffd200Forever Loot Sparkles - Herbs & Ores:|r interaction target");
 	out("ready=", ready, "active=", db and IsActive(), "paused=", paused, "gate=", gateOpen);
 	out("safeCast=", db and SafeCastMode(), "auto=", db and db.safeSelfCastAuto, "backoff=", backoff,
-		"npcWindow=", InteractionWindowOpen(), "service=", IsServiceNPC(SOFT));
+		"rest=", InRestArea(), "onUnits=", db and PausesOnUnits(), "npcFilter=", db and NPCFilter(),
+		"npcWindow=", InteractionWindowOpen(), "npcKind=", NPCKind(SOFT), "spared=", db and SparedNPC(SOFT));
 	out("cvars: Interact=", GetCVarValue("SoftTargetInteract"), "IconGameObject=", GetCVarValue("SoftTargetIconGameObject"),
 		"NameplateInteract=", GetCVarValue("SoftTargetNameplateInteract"), "Range=", GetCVarValue("SoftTargetInteractRange"));
 	out("switched off by player: Interact=", playerOff.SoftTargetInteract == true,
@@ -1520,7 +1720,17 @@ function ns.SafeSelfCastChanged()
 	backoff = 0;
 end
 
+-- "Leave service NPCs alone" or "Strict in cities" changed: a unit pause ends,
+-- the next check pauses again if the new settings say so
+function ns.SafeCastNPCOptionsChanged()
+	if paused == "unit" and not InteractionWindowOpen() then
+		Resume();
+	end
+	backoff = 0;
+end
+
 ns.SAFE_CAST_MODES = { "off", "combat", "units" };
+ns.SAFE_CAST_NPC_FILTERS = { "all", "services", "traders", "none" }; -- least to most strict
 ns.InteractionWindowOpen = InteractionWindowOpen; -- also used by IconHider.lua
 ns.KnowsSkinning = KnowsSkinning;
 ns.CategoryAvailable = CategoryAvailable;          -- Options.lua greys out herbs, ore and skinning

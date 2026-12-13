@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.4.3
+
+- Less CPU and memory use while the sparkles are on, mostly while a sparkle is showing and in combat.
+- Fixed: a corpse could stop sparkling for the rest of the session if the game missed closing its loot window (see BUGFIX.md).
+- Fixed: an interaction icon could stay hidden on a reused nameplate after "Hide interaction icons" was switched off (see BUGFIX.md).
+- Fixed: if the game missed the start of a fight, a sparkle could stay visible during it.
+
+## 2.4.2
+
+- Fixed: safe self-cast let buffs land on guards and other NPCs in cities. Guards, townsfolk and quest givers no longer count as service NPCs (see BUGFIX.md).
+- In cities and inns safe self-cast now also pauses on units in the mode "Only in combat".
+- New option **Safe self-cast: NPCs left alone**: *All NPCs*, *Vendors, trainers, flight masters, innkeepers, bankers* (default), *Only vendors and repairers* or *No NPCs*.
+- New option **Exempt no NPCs in cities and inns** (off): there every NPC pauses soft targeting, vendors included.
+
 ## 2.4.1
 
 - Fixed: the sparkles could stay off after a fight or a loading screen when the game put the interact key or its object icons back to off (see BUGFIX.md). If you switch these off yourself in the game options, they stay off.

@@ -2,6 +2,31 @@
 
 Details zu behobenen Fehlern. `CHANGELOG.md` nennt nur eine Zeile pro Änderung.
 
+## 2.4.3
+
+### Leiche funkelte nach verpasstem Schließen des Beutefensters nicht mehr
+- **Datei:** `ForeverLootSparkles_Coloring/Sparkles.lua`
+- **Ursache:** Leichen im offenen Beutefenster wurden als „offen“ markiert und erst bei `LOOT_CLOSED` freigegeben. Kam dieses Ereignis nicht, blieb die Markierung für immer.
+- **Folge:** Die Leiche funkelte in der Sitzung nicht mehr, und die Liste wuchs.
+- **Fix:** Eigene Tabelle `lootOpen` mit Öffnungszeit. Ein offenes Fenster gilt als geschlossen beim nächsten `LOOT_OPENED`, nach einem Ladebildschirm oder nach `LOOT_OPEN_MAX` (300 s). Abgelaufene Einträge werden dabei aufgeräumt.
+- **Status:** gegen eine Mock-API getestet, im Spiel ungetestet.
+
+### Interaktionssymbol blieb auf wiederverwendeter Plakette versteckt
+- **Datei:** `ForeverLootSparkles_Coloring/IconHider.lua`
+- **Ursache:** Bei `NAME_PLATE_UNIT_REMOVED` liefert `C_NamePlate.GetNamePlateForUnit` die Plakette manchmal schon nicht mehr. Der Eintrag in `plateUnits` blieb dann stehen und das Symbol versteckt.
+- **Folge:** Die Plakette kam mit unsichtbarem Symbol zurück in den Pool. War das Ausblenden inzwischen abgeschaltet, wurde das nie korrigiert.
+- **Fix:** Die Plakette wird zusätzlich über ihr Unit-Token in `plateUnits` gesucht, veraltete Einträge mit demselben Token werden beim Hinzufügen entfernt, und eine neue Plakette wird auch ohne aktives Ausblenden geprüft, solange noch ein Symbol versteckt ist.
+- **Status:** gegen eine Mock-API getestet, im Spiel ungetestet.
+
+## 2.4.2
+
+### Sicheres Selbstzaubern traf in Städten Wachen und andere NPCs
+- **Datei:** `ForeverLootSparkles_Coloring/Sparkles.lua`
+- **Ursache:** NPCs mit Dienst wurden nie pausiert, damit die Interaktionstaste bei ihnen funktioniert. Erkannt wurden sie am Mauszeiger, und die Liste enthielt auch die allgemeinen Zeiger „Speak“, „Directions“ (Wachen), „Interact“ und „Quest“. Damit galt in Städten fast jeder NPC als Dienst-NPC. Im Modus „Nur im Kampf“ wurde außerhalb des Kampfes zudem gar nicht pausiert.
+- **Folge:** Das Soft-Targeting blieb auf Wachen und Stadtbewohnern an, Buffs ohne Ziel landeten auf ihnen.
+- **Fix:** Als Dienst zählen nur noch Händler-, Reparatur-, Post-, Bank-, Auktions-, Flug-, Lehrer-, Gastwirt-, Transmog- und Umschmiede-Zeiger; der Sprechen-Zeiger nur bei NPCs mit Titelzeile in spitzen Klammern (z. B. `<Bankier>`, je NPC gemerkt). In Ruhegebieten (`IsResting`) wirkt „Nur im Kampf“ wie „Im Kampf und bei Einheiten“. Neue Auswahl `safeCastNPCFilter` (`all`/`services`/`traders`/`none`, Standard `services`) und Option `safeCastCityStrict` (in Ruhegebieten `none`). `/flscolor target` zeigt Ruhegebiet, NPC-Art und Filter.
+- **Status:** gegen eine Mock-API getestet, im Spiel ungetestet.
+
 ## 2.4.1
 
 ### Funkeln nach Kampf oder Ladebildschirm manchmal aus

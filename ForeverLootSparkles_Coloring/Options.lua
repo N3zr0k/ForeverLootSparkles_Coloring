@@ -138,6 +138,21 @@ local function SetSafeCastMode(mode)
 	ns.SafeSelfCastChanged();
 end
 
+-- Which NPCs safe self-cast leaves alone, from least to most strict
+local NPC_FILTER_LABELS = {
+	all = "SAFE_CAST_NPC_ALL", services = "SAFE_CAST_NPC_SERVICES",
+	traders = "SAFE_CAST_NPC_TRADERS", none = "SAFE_CAST_NPC_NONE",
+};
+
+local function NPCFilterLabel(filter)
+	return L[NPC_FILTER_LABELS[filter] or NPC_FILTER_LABELS.services];
+end
+
+local function CurrentNPCFilter()
+	local filter = ns.db.safeCastNPCFilter;
+	return NPC_FILTER_LABELS[filter] and filter or "services";
+end
+
 local function CreateSwatch(key, anchor, offsetX, offsetY)
 	local label = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight");
 	label:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", offsetX, offsetY);
@@ -349,6 +364,37 @@ local function BuildPanel()
 		spacer:SetPoint("TOPLEFT", modeButton, "BOTTOMLEFT", -4, 0);
 		spacer:SetHeight(1);
 		previous = spacer;
+		-- NPC filter: a button that steps through the levels
+		local filterButton = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate");
+		filterButton:SetSize(280, 22);
+		filterButton:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 4, -6);
+		filterButton:SetScript("OnClick", function(self)
+			local filters, current = ns.SAFE_CAST_NPC_FILTERS, CurrentNPCFilter();
+			for index, filter in ipairs(filters) do
+				if filter == current then
+					ns.db.safeCastNPCFilter = filters[index % #filters + 1];
+					break;
+				end
+			end
+			ns.SafeCastNPCOptionsChanged();
+			self.refresh();
+		end);
+		filterButton:SetScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT");
+			GameTooltip:SetText(L.SAFE_CAST_NPC, 1, 1, 1);
+			GameTooltip:AddLine(L.SAFE_CAST_NPC_TOOLTIP, nil, nil, nil, true);
+			GameTooltip:Show();
+		end);
+		filterButton:SetScript("OnLeave", GameTooltip_Hide);
+		filterButton.refresh = function()
+			filterButton:SetText(L.SAFE_CAST_NPC .. ": " .. NPCFilterLabel(CurrentNPCFilter()));
+		end;
+		iconBoxes[#iconBoxes + 1] = filterButton;
+		local filterSpacer = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight");
+		filterSpacer:SetPoint("TOPLEFT", filterButton, "BOTTOMLEFT", -4, 0);
+		filterSpacer:SetHeight(1);
+		previous = filterSpacer;
+		AddBox(L.SAFE_CAST_CITY, L.SAFE_CAST_CITY_TOOLTIP, Bool("safeCastCityStrict", function() ns.SafeCastNPCOptionsChanged(); end));
 		AddBox(L.HIDE_PLATE, L.HIDE_PLATE_TOOLTIP, Bool("hidePlate", function() ns.HidePlateChanged(); end));
 	end
 	AddBox(L.ICONS_ALL, L.ICONS_ALL_TOOLTIP,
@@ -635,6 +681,29 @@ local function RegisterInline()
 			AddSparkleBox("FOREVER_LOOT_SPARKLES_COLORING_SAFE_CAST", "safeSelfCast", L.SAFE_CAST, L.SAFE_CAST_TOOLTIP,
 				function(_, value) SetSafeCastMode(value and "units" or "off"); end, true);
 		end
+		-- which NPCs are left alone, as a dropdown (keeps the default where
+		-- the client has no dropdown for addon settings)
+		pcall(function()
+			local create = Settings.CreateDropdown or Settings.CreateDropDown;
+			if not (create and Settings.CreateControlTextContainer and Settings.VarType.String) then
+				return;
+			end
+			local filterSetting = Settings.RegisterAddOnSetting(category, "FOREVER_LOOT_SPARKLES_COLORING_SAFE_CAST_NPC",
+				"safeCastNPCFilter", ns.db, Settings.VarType.String, L.SAFE_CAST_NPC, D.safeCastNPCFilter);
+			filterSetting:SetValueChangedCallback(function()
+				ns.SafeCastNPCOptionsChanged();
+			end);
+			local function GetOptions()
+				local container = Settings.CreateControlTextContainer();
+				for _, filter in ipairs(ns.SAFE_CAST_NPC_FILTERS) do
+					container:Add(filter, NPCFilterLabel(filter));
+				end
+				return container:GetData();
+			end
+			create(category, filterSetting, GetOptions, L.SAFE_CAST_NPC_TOOLTIP);
+		end);
+		AddSparkleBox("FOREVER_LOOT_SPARKLES_COLORING_SAFE_CAST_CITY", "safeCastCityStrict", L.SAFE_CAST_CITY,
+			L.SAFE_CAST_CITY_TOOLTIP, function() ns.SafeCastNPCOptionsChanged(); end, D.safeCastCityStrict);
 		AddSparkleBox("FOREVER_LOOT_SPARKLES_COLORING_HIDE_PLATE", "hidePlate", L.HIDE_PLATE, L.HIDE_PLATE_TOOLTIP,
 			function() ns.HidePlateChanged(); end, true);
 	end

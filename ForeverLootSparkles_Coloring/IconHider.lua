@@ -355,23 +355,45 @@ local function GetPlate(unit)
 	return C_NamePlate and ns.SafeCall(C_NamePlate.GetNamePlateForUnit, unit);
 end
 
+-- When NAME_PLATE_UNIT_REMOVED arrives the game may already have let go of the
+-- plate, so it is also looked up by its unit token here. Entries left behind
+-- would keep a pooled plate in the list under a token that now belongs to
+-- another one, and its icon hidden.
+local function ForgetUnit(unit)
+	local found;
+	for plate, token in pairs(plateUnits) do
+		if token == unit then
+			plateUnits[plate] = nil;
+			found = found or plate;
+		end
+	end
+	return found;
+end
+
 local events = CreateFrame("Frame");
 events:SetScript("OnEvent", function(_, event, unit)
 	if event == "NAME_PLATE_UNIT_ADDED" then
 		local plate = GetPlate(unit);
 		if plate then
+			ForgetUnit(unit); -- a stale entry under the same token
 			plateUnits[plate] = unit;
 			if AnyHidden() then
 				pcall(UpdatePlate, plate, unit);
 				ScheduleRecheck();
+			elseif next(hidden) then
+				pcall(UpdatePlate, plate, unit); -- an icon still hidden from before comes back
 			end
 		end
 	elseif event == "NAME_PLATE_UNIT_REMOVED" then
 		local plate = GetPlate(unit);
+		local listed = ForgetUnit(unit);
+		plate = plate or listed;
 		if plate then
 			plateUnits[plate] = nil;
-			for _, icon in ipairs(FindIcons(plate)) do
-				SetIconVisible(icon, true); -- the plate goes back to the pool clean
+			if not (plate.IsForbidden and plate:IsForbidden()) then
+				for _, icon in ipairs(FindIcons(plate)) do
+					SetIconVisible(icon, true); -- the plate goes back to the pool clean
+				end
 			end
 		end
 	elseif event == "PLAYER_REGEN_ENABLED" then
