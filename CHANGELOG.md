@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.4
+
+- Internal cleanup: removed unused code. No change in game.
+
 ## 2.4.3
 
 - Less CPU and memory use while the sparkles are on, mostly while a sparkle is showing and in combat.

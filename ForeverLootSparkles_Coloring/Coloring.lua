@@ -18,7 +18,6 @@ local GREY = { 0.62, 0.62, 0.62 };
 local RECLASSIFY_INTERVAL = 0.5;
 local SEARCH_INTERVAL = 0.25;
 
-ns.CATEGORIES = { "herb", "ore", "quest", "corpseLoot" };
 ns.DEFAULT_COLORS = {
 	herb = { 0.35, 1.00, 0.35 },
 	ore = { 1.00, 0.55, 0.20 },

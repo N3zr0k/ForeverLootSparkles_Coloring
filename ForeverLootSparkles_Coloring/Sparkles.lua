@@ -697,10 +697,6 @@ local function CategoryAvailable(category)
 	return not (db and db.onlyOwnProfessions) or KnowsProfession(category);
 end
 
-local function KnowsSkinning()
-	return KnowsProfession("skinning");
-end
-
 -- The tooltip of a skinnable corpse has a line "Skinnable" (red when the
 -- skill is too low). Read through C_TooltipInfo where the client has it,
 -- otherwise from a hidden tooltip of our own.
@@ -1645,7 +1641,7 @@ function ns.DebugTarget()
 	local category, blocked = Classify(u, name);
 	out("classified=", category, "blocked=", blocked, "footlocker=", IsFootlocker(u, name),
 		"option=", db and db.sparkleFootlocker);
-	out("skinnable=", SkinnableCorpse(u), "knowsSkinning=", KnowsSkinning());
+	out("skinnable=", SkinnableCorpse(u), "knowsSkinning=", KnowsProfession("skinning"));
 	out("sparkle shown=", sparkle.frame and sparkle.frame:IsShown(), "category=", sparkle.category);
 	out("corpse name=", sparkle.name and sparkle.name:IsShown() and sparkle.name:GetText(), "veiled=", veiledPlate ~= nil);
 end
@@ -1732,7 +1728,6 @@ end
 ns.SAFE_CAST_MODES = { "off", "combat", "units" };
 ns.SAFE_CAST_NPC_FILTERS = { "all", "services", "traders", "none" }; -- least to most strict
 ns.InteractionWindowOpen = InteractionWindowOpen; -- also used by IconHider.lua
-ns.KnowsSkinning = KnowsSkinning;
 ns.CategoryAvailable = CategoryAvailable;          -- Options.lua greys out herbs, ore and skinning
 
 -- "Only your own professions" was switched, or a profession learned/unlearned
