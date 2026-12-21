@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.0
+
+- Outside cities and inns and out of combat, herbs, ore, corpses and footlockers now sparkle at full reach: soft targeting looks up to 60 yards anywhere in the game's targeting area without a hard range cutoff, and object nameplates show up to 60 yards also while you stand still (before: only while moving).
+- In cities, inns and combat your own game settings for interaction range and arc apply, so NPCs around you are no longer picked from afar or from the side.
+
 ## 2.4.4
 
 - Internal cleanup: removed unused code. No change in game.

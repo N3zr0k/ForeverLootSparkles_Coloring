@@ -58,8 +58,10 @@ local FOOTLOCKER_IDS = {
 	[656157] = true, -- Syndicate
 };
 
+-- Reach of soft targeting outside rest areas and out of combat (see ApplyReach);
+-- in cities, inns and combat the player's own values apply
 local RANGE = 60;          -- soft target range in yards, asked as high as Lueur tried; Forever still drops the target past ~15
-local ARC = 2;             -- 0 = straight ahead, 1 = in front, 2 = all around
+local ARC = 2;             -- 0 = straight ahead, 1 = in front, 2 = anywhere in the targeting area
 local OFFSET_Y = -45;      -- from the nameplate down to the object (pixels)
 local SPREAD = 46;         -- radius the glints appear in (pixels)
 local GLINT_SIZE = 34;
@@ -82,6 +84,7 @@ local LOCK_DELAY = 0.60;    -- same for "locked", confirmed more carefully
 local MANAGED_CVARS = {
 	"SoftTargetInteract", "SoftTargetNameplateInteract", "SoftTargetInteractRange",
 	"SoftTargetInteractArc", "SoftTargetInteractOnlyInRange", "SoftTargetIconGameObject",
+	"SoftTargetInteractRangeIsHard",
 };
 
 local db;
@@ -145,6 +148,7 @@ local function SetGate(open)
 end
 
 local Evaluate;
+local ApplyReach; -- defined with the rest area check below
 
 -- SoftTargetInteract ("Enable Interact Key") and SoftTargetIconGameObject (part
 -- of "Interact Key Icons") are the player's settings too. They are switched on
@@ -171,9 +175,8 @@ local function ApplyCVars(force)
 		SetCVarValue("SoftTargetInteract", 3);      -- interaction soft target always on
 		SetCVarValue("SoftTargetIconGameObject", 1); -- world objects get a nameplate
 	end
-	SetCVarValue("SoftTargetInteractRange", RANGE);
-	SetCVarValue("SoftTargetInteractArc", ARC);
 	SetCVarValue("SoftTargetInteractOnlyInRange", 0); -- also find objects outside interact range
+	ApplyReach(true);
 	gateOpen = nil;
 	Evaluate();
 end
@@ -195,6 +198,7 @@ local function RestoreCVars()
 	end
 	db.savedCVars = nil;
 	gateOpen = nil;
+	reachWide = nil;
 end
 
 ---------------------------------------------------------------------------
@@ -244,6 +248,50 @@ local function InRestArea()
 end
 
 -- Is soft targeting paused when it picks a living unit outside combat?
+-- Outside rest areas and out of combat soft targeting reaches as far as it
+-- can (RANGE, ARC, no hard range cutoff) and object nameplates show up to
+-- PLATE_DISTANCE, so herbs, ore, corpses and footlockers sparkle from far and
+-- beside or behind you too, as far as the game's targeting area allows. In a
+-- city or inn, and in combat, the player's own values from before this addon
+-- changed them apply: there are NPCs all around, and those cvars can't tell
+-- NPCs from objects. The poller switches when the player enters or leaves a
+-- rest area; the start of a fight switches in PLAYER_REGEN_DISABLED.
+local REACH_CVARS = {
+	SoftTargetInteractRange = RANGE,
+	SoftTargetInteractArc = ARC,
+	SoftTargetInteractRangeIsHard = 0,
+};
+local reachWide; -- the reach last set: true = wide, false = the player's own, nil = set again
+
+local function WantsWideReach()
+	return not InCombatLockdown() and not InRestArea();
+end
+
+-- force: write even when the reach hasn't changed (a value reset from outside)
+function ApplyReach(force, wide)
+	if InCombatLockdown() and wide ~= false then
+		return; -- (PLAYER_REGEN_DISABLED runs just before the lockdown)
+	end
+	if not db or not db.savedCVars then
+		return; -- nothing saved yet: ApplyCVars calls again once it is
+	end
+	if wide == nil then
+		wide = WantsWideReach();
+	end
+	if wide == reachWide and not force then
+		return;
+	end
+	reachWide = wide;
+	for name, value in pairs(REACH_CVARS) do
+		if not wide then
+			value = db.savedCVars[name]; -- false: this client doesn't know the cvar
+		end
+		if value ~= nil and value ~= false then
+			SetCVarValue(name, value);
+		end
+	end
+end
+
 local function PausesOnUnits()
 	local mode = SafeCastMode();
 	return mode == "units" or (mode == "combat" and InRestArea());
@@ -329,15 +377,14 @@ end
 
 -- The sparkle hangs on the nameplate of the interaction target. Objects the
 -- game picks further away than nameplateGameObjectMaxDistance get no
--- nameplate, and so no sparkle. While the player moves out of combat, that
--- distance is raised to at least PLATE_DISTANCE; standing still, in combat,
--- with an NPC window open, at logout or with every sparkle option off, the
--- player's own value is back. That value is kept in db.plateDistance until it
--- has been put back, so a crash or disconnect can't leave the raised one.
+-- nameplate, and so no sparkle. Outside rest areas and out of combat that
+-- distance is raised to at least PLATE_DISTANCE (it only concerns world
+-- objects, not NPCs); in a city or inn, in combat, with an NPC window open,
+-- at logout or with every sparkle option off, the player's own value is back.
+-- That value is kept in db.plateDistance until it has been put back, so a
+-- crash or disconnect can't leave the raised one.
 local PLATE_CVAR = "nameplateGameObjectMaxDistance";
 local PLATE_DISTANCE = 60; -- yards, as far as soft targeting is asked to look
-local STOP_DELAY = 1;      -- seconds standing still before the player's value is back
-local stoppedAt;
 
 local function RestorePlateDistance()
 	if db.plateDistance == nil or InCombatLockdown() then
@@ -364,28 +411,13 @@ local function RaisePlateDistance()
 	SetCVarValue(PLATE_CVAR, PLATE_DISTANCE);
 end
 
-local function PlayerMoving()
-	local speed = GetUnitSpeed and SafeCall(GetUnitSpeed, "player");
-	return type(speed) == "number" and speed > 0;
-end
-
 -- Called from the poller
 local function UpdatePlateDistance()
-	if InCombatLockdown() or InteractionWindowOpen() then
-		stoppedAt = nil;
+	if InCombatLockdown() or InteractionWindowOpen() or InRestArea() then
 		RestorePlateDistance(); -- (does nothing in combat; that was done as it began)
 		return;
 	end
-	if PlayerMoving() then
-		stoppedAt = nil;
-		RaisePlateDistance();
-		return;
-	end
-	local now = GetTime();
-	stoppedAt = stoppedAt or now;
-	if now - stoppedAt >= STOP_DELAY then
-		RestorePlateDistance();
-	end
+	RaisePlateDistance();
 end
 
 local function PlayerPosition()
@@ -1367,6 +1399,9 @@ poller:SetScript("OnUpdate", function(_, elapsed)
 		if paused == "unit" and ReadyToResume() and not tickWindowOpen then
 			Resume();
 		end
+		if not tickWindowOpen then
+			ApplyReach(false); -- entered or left a city or inn
+		end
 		UpdatePlateDistance();
 		Evaluate();
 		tickWindowOpen = nil;
@@ -1503,8 +1538,9 @@ end
 -- lootable corpse would keep a 0% health nameplate until the fight ends; the
 -- price is that nodes don't sparkle during combat.
 function handlers.PLAYER_REGEN_DISABLED()
-	RestorePlateDistance(); -- the player's own value in combat
+	RestorePlateDistance(); -- the player's own values in combat
 	if ready and IsActive() then
+		ApplyReach(false, false);
 		SetGate(false);
 		Release();
 		if SafeCastMode() ~= "off" then
@@ -1626,7 +1662,8 @@ function ns.DebugTarget()
 		"rest=", InRestArea(), "onUnits=", db and PausesOnUnits(), "npcFilter=", db and NPCFilter(),
 		"npcWindow=", InteractionWindowOpen(), "npcKind=", NPCKind(SOFT), "spared=", db and SparedNPC(SOFT));
 	out("cvars: Interact=", GetCVarValue("SoftTargetInteract"), "IconGameObject=", GetCVarValue("SoftTargetIconGameObject"),
-		"NameplateInteract=", GetCVarValue("SoftTargetNameplateInteract"), "Range=", GetCVarValue("SoftTargetInteractRange"));
+		"NameplateInteract=", GetCVarValue("SoftTargetNameplateInteract"), "Range=", GetCVarValue("SoftTargetInteractRange"),
+		"Arc=", GetCVarValue("SoftTargetInteractArc"), "ObjectPlates=", GetCVarValue(PLATE_CVAR), "wide=", reachWide);
 	out("switched off by player: Interact=", playerOff.SoftTargetInteract == true,
 		"IconGameObject=", playerOff.SoftTargetIconGameObject == true);
 	local unit, plate, unknown = ResolveTarget();
