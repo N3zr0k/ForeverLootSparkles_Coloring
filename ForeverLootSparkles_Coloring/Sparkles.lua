@@ -149,6 +149,7 @@ end
 
 local Evaluate;
 local ApplyReach; -- defined with the rest area check below
+local reachWide;  -- the reach last set: true = wide, false = the player's own, nil = set again
 
 -- SoftTargetInteract ("Enable Interact Key") and SoftTargetIconGameObject (part
 -- of "Interact Key Icons") are the player's settings too. They are switched on
@@ -261,7 +262,6 @@ local REACH_CVARS = {
 	SoftTargetInteractArc = ARC,
 	SoftTargetInteractRangeIsHard = 0,
 };
-local reachWide; -- the reach last set: true = wide, false = the player's own, nil = set again
 
 local function WantsWideReach()
 	return not InCombatLockdown() and not InRestArea();
